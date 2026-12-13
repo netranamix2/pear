@@ -4,3 +4,4 @@ client
 *.o
 jobs.log
 out/
+tests/test_sched
