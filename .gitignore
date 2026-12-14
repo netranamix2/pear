@@ -6,3 +6,4 @@ jobs.log
 out/
 tests/test_sched
 tests/test_dispatch
+tests/test_worker
