@@ -14,7 +14,7 @@ Version 1, 13 December 2026. A change to a message needs the agreement of the ow
 
 | Field | Meaning |
 |---|---|
-| `<id>` | `T<team>-<n>`, for example `T12-7`. At most 31 bytes. `n` starts at 1 and is never reused, even after a restart. |
+| `<id>` | `T<team>-<n>`, for example `T5-7` (our team is 5). At most 31 bytes. `n` starts at 1 and is never reused, even after a restart. |
 | `<timeout>` | Whole seconds, 1 to 86400 (one day) |
 | `<priority>` | 0 to 9. 9 is the highest. The default is 0. |
 | `<K>` | Jobs a worker can run at once, 1 to 64 |
@@ -60,13 +60,13 @@ One connection carries **one request and one answer**. The server then closes it
 
 | Verb | Server answer | Client prints | Stream | Exit |
 |---|---|---|---|---|
-| submit | `OK T12-7` | `T12-7` | stdout | 0 |
-| status | `STATE T12-7 DONE 0` | `T12-7 DONE 0` | stdout | 0 |
-| cancel | `CANCELLED T12-7` | `T12-7 CANCELLED` | stdout | 0 |
-| cancel | `FINISHED T12-7` | `T12-7 ALREADY FINISHED` | stdout | 1 |
+| submit | `OK T5-7` | `T5-7` | stdout | 0 |
+| status | `STATE T5-7 DONE 0` | `T5-7 DONE 0` | stdout | 0 |
+| cancel | `CANCELLED T5-7` | `T5-7 CANCELLED` | stdout | 0 |
+| cancel | `FINISHED T5-7` | `T5-7 ALREADY FINISHED` | stdout | 1 |
 | fetch | `OUTPUT 6` + bytes | the bytes only, nothing added | stdout | 0 |
-| fetch | `NOTFINISHED T12-7` | `T12-7 NOT FINISHED` | stderr | 1 |
-| status, cancel, fetch | `UNKNOWN T12-99` | `T12-99 UNKNOWN` | stdout | 2 |
+| fetch | `NOTFINISHED T5-7` | `T5-7 NOT FINISHED` | stderr | 1 |
+| status, cancel, fetch | `UNKNOWN T5-99` | `T5-99 UNKNOWN` | stdout | 2 |
 | any | cannot connect | `client: cannot connect to <host>:<port>` | stderr | 3 |
 | any | connection lost before the full answer | `client: connection lost` | stderr | 4 |
 | any | `ERR <reason>` | `client: <reason>` | stderr | 4 |
@@ -94,7 +94,8 @@ The client checks the timeout, the priority and the command length before sendin
 - `FETCH` works for `DONE`, `KILLED` and `CANCELLED` jobs. For `QUEUED` and `RUNNING` it answers `NOTFINISHED`.
 - **How the answer to `FETCH` ends:** after exactly `<len>` bytes. The server then closes the connection. The client reads the `OUTPUT <len>` line, then reads until it has `<len>` bytes, and writes them to stdout unchanged.
 - A job cancelled while `QUEUED` never ran: `FETCH` gets `OUTPUT 0`. A job cancelled while `RUNNING` gets its output from the worker's `REPORT`. A `FETCH` between the cancel and that `REPORT` gets `OUTPUT 0`, and a later `FETCH` gets what the job printed before it was killed. So one cancelled job can give two different answers. **This is deliberate:** row 5 expects `CANCELLED` straight after the cancel, so the state cannot wait for the worker. If the server restarts before the `REPORT` arrives, the output stays empty. The report states this in section 2.
-- The server checks every field: a timeout, priority or `K` out of range, or an id that is not a valid `<id>`, gets `ERR bad request`.
+- The server checks every field: a missing or extra field, or a timeout, priority or `K` out of range, gets `ERR bad request`.
+- **An id is never an error.** Any id the server did not issue gets `UNKNOWN <id>`, whatever it looks like, including another team's number. Row 9 runs `status T12-99999` and expects `T12-99999 UNKNOWN` with exit 2.
 
 ## 5. Worker and server
 
@@ -157,8 +158,10 @@ These rules apply to all three programs.
 - Use one buffered reader per connection. Bytes read past the `\n` are the start of the payload or of the next message.
 - Write in a loop until every byte is sent.
 - Ignore `SIGPIPE`, so writing to a closed connection returns an error and does not kill the program.
-- Only one thread at a time may write to a worker's connection.
+- Each worker connection has its own write mutex, because a client thread (a cancel) and `dispatch()` (a `RUN`) can both write to it. **Lock order:** always take the job table mutex first, then the worker's write mutex, never the other way round. Two threads taking them in opposite orders can deadlock.
+- The server sets `SO_SNDTIMEO` to 1 second on every worker socket. A send to a worker that has stopped reading then fails, instead of blocking forever while the job table mutex is held. A failed send means the worker is gone (section 5).
 - The server sets `SO_REUSEADDR`, so it can restart on the same port at once.
+- The course `net.h` is not used for reading or connecting. Its `read_line` returns half a line when the peer closes, which would create a job from a client that died mid-`SUBMIT`. It also cuts long lines silently, so `ERR line too long` could never be sent, and its connect exits with code 1 instead of 3. `protocol.h` has its own line reader, exact-length reader, write-all loop and connect.
 
 ## 8. Examples
 
@@ -168,9 +171,9 @@ Submit, then fetch (two connections):
 
 ```
 > SUBMIT 10 0 echo hello
-< OK T12-1
+< OK T5-1
 
-> FETCH T12-1
+> FETCH T5-1
 < OUTPUT 6
 < hello              (6 raw bytes: "hello\n", then the server closes)
 ```
@@ -179,16 +182,16 @@ A worker with one slot:
 
 ```
 > HELLO 1
-< RUN T12-1 10 echo hello
-> REPORT T12-1 DONE 0 6
+< RUN T5-1 10 echo hello
+> REPORT T5-1 DONE 0 6
 > hello              (6 raw bytes: "hello\n")
 ```
 
 Cancel a running job (client connection, then what the worker sees):
 
 ```
-client:  > CANCEL T12-2
-         < CANCELLED T12-2
-worker:  < CANCEL T12-2
-         > REPORT T12-2 CANCELLED 0 0
+client:  > CANCEL T5-2
+         < CANCELLED T5-2
+worker:  < CANCEL T5-2
+         > REPORT T5-2 CANCELLED 0 0
 ```
