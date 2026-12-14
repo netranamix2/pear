@@ -1,6 +1,6 @@
 # pear: job runner (SOC 3010 Operating Systems, Term Project)
 
-**Team number:** TBD  <!-- fill in; job ids are T<team>-n -->
+**Team number:** 5 (job ids are T5-1, T5-2, ...)
 
 **Team leader:** Akmal
 

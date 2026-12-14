@@ -105,7 +105,7 @@ The documents require six components (one per member) plus a team leader role. T
 - [ ] Be ready to explain `fsync`, a `kill -9` versus a power cut, and one command that must not run twice (for example `echo x >> file` or a bank transfer).
 
 ### Diyora: Operations and report
-- [ ] **Today:** README.md has the team number, leader and owners (this commit). Fill in the team number.
+- [ ] **Today:** README.md has the team number (5), leader and owners.
 - [ ] `Makefile`: `all`/`server`/`worker`/`client`/`clean`, using `-Wall -pthread`, **no `-std=c99`**. It must build from a fresh clone on Ubuntu 22.04/24.04.
 - [ ] `.gitignore`: `jobs.log`, `out/`, and the binaries.
 - [ ] Set up the **two-machine environment** (2 VMs with bridged networking, or 2 laptops) and write the steps in `docs/setup.md`. Show that `ip a` works and that the worker is started with the server's IP.
