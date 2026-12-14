@@ -12,9 +12,23 @@
  *     on submit / requeue:   sched_add(job, job->id, seq, timeout, prio);
  *     on cancel of QUEUED:   sched_remove(job);
  *     on worker HELLO K:     sched_worker_add(conn, K);
- *     on worker REPORT:      sched_worker_release(conn);
- *     on worker gone:        sched_worker_remove(conn);
+ *     on worker REPORT:      sched_worker_release(conn);   (only for a job
+ *                            this worker was given: the server checks)
+ *     on worker gone:        sched_worker_remove(conn);    BEFORE close()
  *     after any of these:    dispatch(&ops);   (see dispatch.h)
+ *
+ * Do not write your own pick loop: dispatch() already does it, in this
+ * order, so that no job is ever lost from the queue:
+ *     w = sched_worker_free(); job = sched_next();
+ *     journal RUNNING fails  -> sched_unpick();   job back, nothing sent
+ *     ok                     -> sched_worker_take(w); send RUN
+ *     send fails             -> sched_worker_remove(w); worker_lost(w)
+ *                               (requeues the job with sched_add)
+ *
+ * Worker identity: conn must stay unique while the worker is registered.
+ * Pass the connection struct pointer, not the fd. If you pass the fd, call
+ * sched_worker_remove() before close(), or a new connection that gets the
+ * same fd number would inherit the old slot count.
  */
 #ifndef SCHED_H
 #define SCHED_H

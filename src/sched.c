@@ -10,7 +10,12 @@
  *   no job waits forever: that is what stops starvation.
  *
  *   SJF: smallest effective timeout first, eff = timeout - waited/aging_sec
- *   (floor 0), ties by seq. FIFO: smallest seq first.
+ *   (floor 0), ties by seq. A job that has waited 9 * aging_sec (45 s by
+ *   default) gets eff 0 and goes first, so SJF has the same bound on waiting
+ *   as priority, even for a job with a timeout of one day.
+ *   FIFO: smallest seq first.
+ *
+ *   Every pick prints a trace line with the wall-clock time (HH:MM:SS).
  */
 #include "sched.h"
 
@@ -156,6 +161,8 @@ static long score(const qitem_t *it, time_t t)
         return 0;                               /* only seq decides */
     case POLICY_SJF: {
         long eff = it->timeout - bonus;         /* shorter is better */
+        if (waited >= (long)SCHED_MAX_PRIO * aging)
+            eff = 0;                            /* waited long enough */
         return -(eff < 0 ? 0 : eff);
     }
     default: {
@@ -184,9 +191,13 @@ void *sched_next(void)
         return NULL;
 
     /* the trace line quoted in the report, section 3 */
+    struct tm tm;
+    char hms[16] = "??:??:??";
+    if (localtime_r(&t, &tm))
+        strftime(hms, sizeof hms, "%H:%M:%S", &tm);
     fprintf(stderr,
-            "sched: pick %s policy=%s prio=%d timeout=%d waited=%lds eff=%ld left=%d\n",
-            queue[best].id, sched_policy_name(), queue[best].priority,
+            "%s sched: pick %s policy=%s prio=%d timeout=%d waited=%lds eff=%ld left=%d\n",
+            hms, queue[best].id, sched_policy_name(), queue[best].priority,
             queue[best].timeout, (long)(t - queue[best].enqueued),
             policy == POLICY_SJF ? -best_score : best_score, qlen - 1);
 

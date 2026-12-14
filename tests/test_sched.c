@@ -84,6 +84,18 @@ int main(void)
     CHECK(sched_next() == job(1), "sjf: aged long job beats new short job");
     sched_next();
 
+    /* SJF limit: a one-day job that has waited 45 s (9 x aging 5) beats a
+     * brand-new timeout-1 job; at 40 s it still waits */
+    reset(POLICY_SJF, 5);
+    add(1, 86400, 0);
+    fake_now += 40;
+    add(2, 1, 0);
+    CHECK(sched_next() == job(2), "sjf limit: at 40 s the long job still waits");
+    fake_now += 5;
+    add(3, 1, 0);
+    CHECK(sched_next() == job(1), "sjf limit: after 45 s it beats a new timeout 1 job");
+    sched_next();
+
     /* cancel a queued job */
     reset(POLICY_FIFO, 5);
     add(1, 10, 0); add(2, 10, 0);
