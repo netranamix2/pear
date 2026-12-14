@@ -5,3 +5,4 @@ client
 jobs.log
 out/
 tests/test_sched
+tests/test_dispatch

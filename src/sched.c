@@ -44,6 +44,8 @@ static int       wlen, wcap;
 static policy_t  policy = POLICY_PRIORITY;
 static int       aging = SCHED_DEFAULT_AGING;
 static time_t  (*clock_fn)(void);
+static qitem_t   last_pick;     /* for sched_unpick() */
+static int       have_last;
 
 static time_t now(void)
 {
@@ -189,8 +191,28 @@ void *sched_next(void)
             policy == POLICY_SJF ? -best_score : best_score, qlen - 1);
 
     job = queue[best].job;
+    last_pick = queue[best];
+    have_last = 1;
     remove_at(best);
     return job;
+}
+
+int sched_unpick(void)
+{
+    if (!have_last)
+        return -1;
+    if (qlen == qcap) {
+        int ncap = qcap ? qcap * 2 : 16;
+        qitem_t *n = realloc(queue, ncap * sizeof *n);
+        if (!n)
+            return -1;
+        queue = n;
+        qcap = ncap;
+    }
+    queue[qlen++] = last_pick;   /* order in the array does not matter */
+    have_last = 0;
+    fprintf(stderr, "sched: unpick %s (back in the queue)\n", last_pick.id);
+    return 0;
 }
 
 /* ---------------- worker slots ---------------- */

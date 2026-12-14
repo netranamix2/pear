@@ -14,11 +14,7 @@
  *     on worker HELLO K:     sched_worker_add(conn, K);
  *     on worker REPORT:      sched_worker_release(conn);
  *     on worker gone:        sched_worker_remove(conn);
- *     after any of these:    while ((w = sched_worker_free()) &&
- *                                   (job = sched_next())) {
- *                                sched_worker_take(w);
- *                                send RUN to w, job -> RUNNING
- *                            }
+ *     after any of these:    dispatch(&ops);   (see dispatch.h)
  */
 #ifndef SCHED_H
 #define SCHED_H
@@ -52,6 +48,11 @@ int sched_remove(void *job);
 /* Remove and return the job the policy picks next, or NULL if empty.
  * Prints one trace line to stderr for every pick. */
 void *sched_next(void);
+
+/* Put the job returned by the last sched_next() back, exactly as it was
+ * (same seq, same waiting time). Used when the dispatch could not be
+ * journalled. Returns 0, or -1 if there is nothing to put back. */
+int sched_unpick(void);
 
 int sched_len(void);
 
