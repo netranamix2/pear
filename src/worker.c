@@ -1,11 +1,8 @@
 /* worker.c - runs jobs for the server and enforces their limits.
- * Owner: Kirill (Worker and limits). See worker.h for the design and
- *
- *   ./worker <host> <port> [K]
- *
+ * Owner: Kiryl. See worker.h for the design 
  */
 #include "worker.h"
-#include "net.h"            /* client_connect(); also stdio, stdlib, string, unistd */
+#include "net.h"            /* client_connect() + stdio, stdlib, string, unistd */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -20,30 +17,27 @@ typedef struct {
     int       used;
     char      id[WORKER_ID_LEN];
     pid_t     pid;          /* the shell; also the job's process group id  */
-    int       out;          /* read end of the job's pipe, -1 after EOF    */
+    int       out;          /* read end of the job's pipe, -1 after EOF */
     char      buf[WORKER_MAX_OUTPUT];
-    size_t    len;          /* bytes kept in buf                           */
-    size_t    dropped;      /* bytes thrown away after the 64 KiB limit    */
-    int       timeout;      /* seconds, as the server sent it              */
-    long long deadline;     /* monotonic ms when the timeout fires         */
-    why_t     why;          /* why WE killed it, WHY_NONE if we did not    */
-    int       reaped;       /* waitpid has returned this pid               */
-    int       status;       /* status                  */
+    size_t    len;          /* bytes kept in buf */
+    size_t    dropped;      /* bytes thrown away after the 64 KiB limit */
+    int       timeout;      /* seconds, as the server sent it */
+    long long deadline;     /* monotonic ms when the timeout fires */
+    why_t     why;          /* why WE killed it, WHY_NONE if we did not */
+    int       reaped;       /* waitpid has returned this pid */
+    int       status;       /* status */
 } job_t;
 
 static job_t slots[WORKER_MAX_K];
-static int   k_slots = 1;             /* the K we told the server        */
-static int   sock_fd = -1;            /* connection to the server        */
-static int   self_pipe[2] = {-1, -1}; /* signal handlers -> poll loop    */
+static int   k_slots = 1;             /* the K we told the server */
+static int   sock_fd = -1;            /* connection to the server */
+static int   self_pipe[2] = {-1, -1}; /* signal handlers -> poll loop */
 static char  inbuf[WORKER_LINE];      /* bytes from the server, one line */
-static int   inlen;                   /* at most, being assembled        */
+static int   inlen;                   /* at most, being assembled */
 
 static volatile sig_atomic_t got_term;   /* SIGTERM or SIGINT arrived */
 
-/* ------------------------------------------------------------------ */
-/* small helpers                                                       */
-/* ------------------------------------------------------------------ */
-
+/* Helper functions */  
 static long long now_ms(void)
 {
     struct timespec ts;
@@ -52,13 +46,13 @@ static long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* loop don't stuck on read() */
 static void set_nonblock(int fd)
 {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
 }
 
-/* One write is not one read, and one write() may not send everything:
- * loop until every byte is out. Returns 0, or -1 if the connection broke
+/* loop until every byte is out. Returns 0, or -1 if the connection broke
  * (SIGPIPE is ignored, so a closed socket gives EPIPE here). */
 static int write_all(int fd, const char *p, size_t n)
 {
@@ -75,6 +69,7 @@ static int write_all(int fd, const char *p, size_t n)
     return 0;
 }
 
+/* finding running jobs in sltos array */
 static job_t *find_id(const char *id)
 {
     for (int i = 0; i < WORKER_MAX_K; i++)
@@ -90,7 +85,7 @@ static job_t *find_pid(pid_t pid)
             return &slots[i];
     return NULL;
 }
-
+/* return number of jobs running */
 static int jobs_running(void)
 {
     int n = 0;
@@ -99,10 +94,6 @@ static int jobs_running(void)
         n += slots[i].used;
     return n;
 }
-
-/* ------------------------------------------------------------------ */
-/* signals: the handlers only set a flag and write one byte            */
-/* ------------------------------------------------------------------ */
 
 /* The self-pipe trick: poll() cannot wait for a signal, but it can wait
  * for a descriptor. The handler writes one byte to self_pipe[1]; poll()
@@ -120,7 +111,7 @@ static void on_signal(int sig)
     }
     errno = saved;
 }
-
+/* signal handler */
 static void install_signals(void)
 {
     struct sigaction sa;
@@ -131,15 +122,12 @@ static void install_signals(void)
     sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;   /* only real exits wake us */
     sigaction(SIGCHLD, &sa, NULL);
     sa.sa_flags = SA_RESTART;
-    sigaction(SIGTERM, &sa, NULL);             /* handle it, do not die */
-    sigaction(SIGINT, &sa, NULL);              /* Ctrl-C behaves the same */
+    sigaction(SIGTERM, &sa, NULL);   /* handle it, do not die */
+    sigaction(SIGINT, &sa, NULL);  /* Ctrl-C behaves the same */
 
-    signal(SIGPIPE, SIG_IGN);   /* a dead server gives EPIPE, not death */
+    signal(SIGPIPE, SIG_IGN);   /* a dead server gives EPIPE, not immediate death; helps to finish all the running jobs, cleanup, send report  */
 }
 
-/* ------------------------------------------------------------------ */
-/* starting and ending one job                                         */
-/* ------------------------------------------------------------------ */
 
 /* In the child, between fork and exec: close every descriptor the job
  * must not keep. If a job kept the server socket, the server would not
@@ -158,6 +146,7 @@ static void close_inherited(void)
             close(slots[i].out);
 }
 
+/* start the job */
 pid_t run_job(const char *cmd, int *out_fd)
 {
     int p[2];
@@ -166,36 +155,35 @@ pid_t run_job(const char *cmd, int *out_fd)
     if (pipe(p) == -1)
         return -1;
     pid = fork();
-    if (pid == -1) {
+    if (pid == -1) { /* forking failed: close created pipe */
         close(p[0]);
         close(p[1]);
         return -1;
     }
-    if (pid == 0) {                         /* ---- child ---- */
+    if (pid == 0) {                         /* child */
         int devnull;
 
-        setpgid(0, 0);                      /* own group: pgid = my pid   */
-        signal(SIGPIPE, SIG_DFL);           /* SIG_IGN would survive exec */
-        close(p[0]);                        /* the child only writes      */
+        setpgid(0, 0);                      /* own group: pgid = my pid  */
+        signal(SIGPIPE, SIG_DFL);           /* retore default SIGPIPE behaviour,otherwise SIG_IGN would survive exec */
+        close(p[0]);                        /* the child only writes */
         close_inherited();
-        dup2(p[1], STDOUT_FILENO);          /* stdout -> pipe             */
-        dup2(p[1], STDERR_FILENO);          /* stderr -> the same pipe    */
+        dup2(p[1], STDOUT_FILENO);          /* stdout -> pipe */
+        dup2(p[1], STDERR_FILENO);          /* stderr -> the same pipe */
         if (p[1] > STDERR_FILENO)
-            close(p[1]);                    /* 1 and 2 are enough         */
+            close(p[1]);                    /* 1 and 2 are enough (tidiness) */
         devnull = open("/dev/null", O_RDONLY);
-        if (devnull > STDIN_FILENO) {       /* no reading the terminal    */
-            dup2(devnull, STDIN_FILENO);
+        if (devnull > STDIN_FILENO) {       /* only working with read */
+            dup2(devnull, STDIN_FILENO); /* duplicate into read descriptor; starting with clean input */
             close(devnull);
         }
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
-        _exit(127);                         /* exec failed: like sh does  */
+        _exit(127);                         /* if exec failed */
     }
-    /* ---- parent ---- */
-    setpgid(pid, pid);  /* also here: the group exists before we could
-                           ever kill(-pid), whichever process runs first */
+
+    setpgid(pid, pid);  /* making child's group with its pid; in case parent runs before fork */
     close(p[1]);        /* the parent only reads; without this close the
                            pipe never reaches EOF */
-    set_nonblock(p[0]);
+    set_nonblock(p[0]); 
     *out_fd = p[0];
     return pid;
 }

@@ -1,5 +1,6 @@
 /* net.h — the course's networking(but bigger)
-
+   Owner: Kiryl
+   
    Server:  int L = server_listen(5000);     open a "reception phone" on port 5000
             int c = server_accept(L);        wait for a client; returns a NEW descriptor
    Client:  int c = client_connect("localhost", 5000);
@@ -68,7 +69,7 @@ static inline int client_connect(const char *host, int port) {
 static inline int read_line(int fd, char *buf, int size) {
     int n = 0;
     char ch;
-    while (n < size - 1 && read(fd, &ch, 1) == 1) {
+    while (n < size - 1 && read(fd, &ch, 1) == 1) { /* reading loop */
         if (ch == '\n') { buf[n] = '\0'; return n == 0 ? 1 : n; }
         buf[n++] = ch;
     }
