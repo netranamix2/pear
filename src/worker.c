@@ -200,7 +200,7 @@ const char *job_result(int status, why_t why, int *code)
         *code = SIGKILL;
         return "SIGNAL";
     }
-    if (WIFEXITED(status)) {                /* ended by itself: honest code */
+    if (WIFEXITED(status)) {                /* ended by itself */
         *code = WEXITSTATUS(status);
         return "DONE";
     }
@@ -225,7 +225,7 @@ static void kill_job(job_t *j, why_t why)
     kill(-j->pid, SIGKILL);
 }
 
-/* Send the REPORT line, then exactly len raw bytes. Frees the slot.
+/* Send the REPORT line, then exactly len raw bytes(output of job). Frees the slot.
  * Returns -1 if the server connection broke. */
 static int send_report(job_t *j)
 {
@@ -304,8 +304,9 @@ static void check_timeouts(void)
     }
 }
 
-/* poll() timeout: milliseconds until the nearest job deadline, or -1
- * (wait forever) when no running job has a timer left. */
+/* poll() timeout: milliseconds until the nearest job deadline, capped at
+ * 1 hour, or -1 (wait forever) when no running job has a timer left. A
+ * longer deadline is still met: the loop wakes, recomputes, sleeps again. */
 static int next_wakeup(void)
 {
     long long now = now_ms(), best = -1;
@@ -321,7 +322,7 @@ static int next_wakeup(void)
                 best = left;
         }
     }
-    return best > 86400000LL ? 86400000 : (int)best;
+    return best > 3600000LL ? 3600000 : (int)best;    /* 1 hour cap */
 }
 
 /* A job is finished when its shell is reaped AND its pipe is at EOF:
@@ -337,11 +338,10 @@ static int finish_jobs(void)
     return 0;
 }
 
-/* Kill every job, then reap each one. SIGKILL cannot be caught, so the
- * blocking waitpid returns almost at once. */
+/* Kill every job first(so the processes do not live longer than necessary), then reap each one.(Shutdown) */
 static void kill_and_reap_all(why_t why)
 {
-    for (int i = 0; i < WORKER_MAX_K; i++)
+    for (int i = 0; i < WORKER_MAX_K; i++) 
         if (slots[i].used)
             kill_job(&slots[i], why);
     for (int i = 0; i < WORKER_MAX_K; i++) {
@@ -356,26 +356,24 @@ static void kill_and_reap_all(why_t why)
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* messages from the server                                            */
-/* ------------------------------------------------------------------ */
+/* messages from the server */
 
-/* RUN <id> <timeout> <cmd>   - cmd is the rest of the line */
+/* RUN <id> <timeout> <command> */
 static int on_run(char *line)
 {
-    char *id = line + 4, *sp, *end;
+    char *id = line + 4, *sp, *end; 
     long timeout;
     job_t *j = NULL;
-    int out;
+    int out; /* pipes read end */
     pid_t pid;
 
-    sp = strchr(id, ' ');
+    sp = strchr(id, ' '); /* search for space */
     if (sp == NULL || sp == id || sp - id >= WORKER_ID_LEN) {
         printf("worker: bad RUN line ignored\n");
         return 0;
     }
-    *sp = '\0';
-    timeout = strtol(sp + 1, &end, 10);
+    *sp = '\0'; /* place terminate so id only reads id*/
+    timeout = strtol(sp + 1, &end, 10); /* srtol is simmilar to atoi; parse time; stop at first non-digit and store in end */
     if (end == sp + 1 || *end != ' ' || end[1] == '\0' ||
         timeout < 1 || timeout > 86400) {
         printf("worker: bad RUN line for %s ignored\n", id);
@@ -392,7 +390,7 @@ static int on_run(char *line)
             j = &slots[i];
 
     if (j == NULL || (pid = run_job(end + 1, &out)) == -1) {
-        /* cannot start it: report at once so the server frees the slot */
+        /* cannot start: report, so the server frees the slot */
         char msg[96];
         printf("worker: cannot start %s: %s\n", id, j ? strerror(errno) : "64 jobs");
         snprintf(msg, sizeof msg, "REPORT %s DONE 127 0\n", id);
@@ -400,13 +398,13 @@ static int on_run(char *line)
     }
 
     j->used = 1;
-    j->len = j->dropped = 0;
+    j->len = j->dropped = 0; /* no output yet*/
     j->reaped = 0;
     j->status = 0;
-    snprintf(j->id, sizeof j->id, "%s", id);
+    snprintf(j->id, sizeof j->id, "%s", id); /* store id */
     j->pid = pid;
     j->out = out;
-    j->timeout = (int)timeout;
+    j->timeout = (int)timeout; /* seconds, for log messages convenience*/
     j->deadline = now_ms() + timeout * 1000LL;   /* the job's timer */
     j->why = WHY_NONE;
     printf("worker: run %s pid %d, timeout %ld s: %s\n", id, (int)pid, timeout, end + 1);
@@ -437,9 +435,7 @@ static int on_line(char *line)
     return 0;
 }
 
-/* The server socket is readable. Like server_loop.c's note: keep the bytes
- * of an unfinished line until its '\n' arrives (one write is not one read).
- * Returns -1 when the server is gone or broke the protocol. */
+/* The server socket is readable. Returns -1 when the server is gone or broke the protocol. */
 static int read_server(void)
 {
     ssize_t n = read(sock_fd, inbuf + inlen, sizeof inbuf - inlen);
@@ -466,9 +462,7 @@ static int read_server(void)
     return 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* the two endings                                                     */
-/* ------------------------------------------------------------------ */
+/* the two endings */
 
 static void close_all(void)
 {
@@ -547,9 +541,7 @@ static int shutdown_on_term(void)
     return 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* the loop                                                            */
-/* ------------------------------------------------------------------ */
+/* the loop */
 
 int worker_loop(int sock, int k)
 {
