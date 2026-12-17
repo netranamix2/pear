@@ -7,7 +7,7 @@
  * The course net.h is not used: its read_line() returns half a line when
  * the peer closes, and its connect exits with 1 (protocol.md section 7).
  */
-#ifndef PROTOCOL_H
+#ifndef PROTOCOL_H      /* protection against including it twice */
 #define PROTOCOL_H
 
 #include <errno.h>
@@ -22,32 +22,38 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-/* ---- limits from protocol.md section 1 ---- */
+/* ------------------------------------------------------------------ */
+/* limits from protocol.md section 1                                   */
+/* ------------------------------------------------------------------ */
 
 #define TEAM_NUMBER        5        /* job ids are T5-1, T5-2, ...           */
 #define PROTO_LINE_MAX     4096     /* longest line, with its '\n'           */
 #define PROTO_CMD_MAX      4000     /* longest command                       */
 #define PROTO_ID_MAX       31       /* longest id; a buffer needs 32 bytes   */
 #define PROTO_TIMEOUT_MAX  86400    /* seconds, one day                      */
-#define PROTO_PRIO_MAX     9
-#define PROTO_K_MAX        64
+#define PROTO_PRIO_MAX     9        /* priority is 0 to 9                    */
+#define PROTO_K_MAX        64       /* a worker runs 1 to 64 jobs at once    */
 #define OUTPUT_LIMIT       65536    /* bytes of output kept per job (64 KiB) */
 
-/* ---- results of proto_read_line() ---- */
-
+/* results of proto_read_line() */
 #define PROTO_LINE      1    /* a whole line is in line[]                       */
 #define PROTO_EOF       0    /* the other side closed between two messages      */
 #define PROTO_ERROR   (-1)   /* closed in the middle of a line, or a read error */
 #define PROTO_TOOLONG (-2)   /* PROTO_LINE_MAX bytes and still no '\n'          */
 
-/* buf[start .. end) holds bytes already read but not handed out yet. */
+/* ------------------------------------------------------------------ */
+/* reading                                                             */
+/* ------------------------------------------------------------------ */
+
+/* One per connection. buf[start .. end) is read but not handed out yet. */
 typedef struct {
-    int    fd;
-    char   buf[PROTO_LINE_MAX];
-    size_t start;
-    size_t end;
+    int    fd;                      /* the connection */
+    char   buf[PROTO_LINE_MAX];     /* bytes from read(), at most one line */
+    size_t start;                   /* first byte not handed out yet */
+    size_t end;                     /* one past the last byte read */
 } proto_reader_t;
 
+/* start with an empty buffer */
 static inline void proto_reader_init(proto_reader_t *r, int fd)
 {
     r->fd = fd;
@@ -66,9 +72,9 @@ static inline int proto_read_line(proto_reader_t *r, char *line, size_t size)
         if (nl != NULL) {
             size_t len = (size_t)(nl - (r->buf + r->start));
             if (len >= size)
-                return PROTO_TOOLONG;
+                return PROTO_TOOLONG;     /* no room for it in line[] */
             memcpy(line, r->buf + r->start, len);
-            line[len] = '\0';
+            line[len] = '\0';             /* the '\n' becomes the end */
             r->start += len + 1;          /* keep what follows the '\n' */
             return PROTO_LINE;
         }
@@ -88,7 +94,7 @@ static inline int proto_read_line(proto_reader_t *r, char *line, size_t size)
         ssize_t n = read(r->fd, r->buf + r->end, sizeof r->buf - r->end);
         if (n > 0) {
             r->end += (size_t)n;
-            continue;
+            continue;                     /* look for the '\n' again */
         }
         if (n == -1 && errno == EINTR)
             continue;                     /* a signal, not an error: retry */
@@ -103,7 +109,7 @@ static inline int proto_read_line(proto_reader_t *r, char *line, size_t size)
  * has in its buffer, then from the socket. Returns 0, or -1 if cut short. */
 static inline int proto_read_n(proto_reader_t *r, char *dst, size_t n)
 {
-    size_t have = r->end - r->start;
+    size_t have = r->end - r->start;      /* already in the buffer */
     size_t take = have < n ? have : n;
 
     memcpy(dst, r->buf + r->start, take);
@@ -111,19 +117,23 @@ static inline int proto_read_n(proto_reader_t *r, char *dst, size_t n)
     dst += take;
     n -= take;
 
-    while (n > 0) {
+    while (n > 0) {                       /* the rest comes from the socket */
         ssize_t got = read(r->fd, dst, n);
         if (got > 0) {
             dst += got;
             n -= (size_t)got;
         } else if (got == -1 && errno == EINTR) {
-            continue;
+            continue;                     /* a signal: retry */
         } else {
             return -1;                    /* 0 = closed early, -1 = error */
         }
     }
     return 0;
 }
+
+/* ------------------------------------------------------------------ */
+/* writing                                                             */
+/* ------------------------------------------------------------------ */
 
 /* Write all n bytes: one write() may send only a part.
  * Returns 0, or -1 if the connection is broken or the send timed out. */
@@ -134,12 +144,12 @@ static inline int proto_write_all(int fd, const void *data, size_t n)
     while (n > 0) {
         ssize_t w = write(fd, p, n);
         if (w > 0) {
-            p += w;
+            p += w;                       /* skip what was sent */
             n -= (size_t)w;
         } else if (w == -1 && errno == EINTR) {
-            continue;
+            continue;                     /* a signal: retry */
         } else {
-            return -1;
+            return -1;                    /* EPIPE: peer gone, EAGAIN: timed out */
         }
     }
     return 0;
@@ -155,19 +165,21 @@ static inline int proto_send(int fd, const char *fmt, ...)
     int len;
 
     va_start(ap, fmt);
-    len = vsnprintf(line, sizeof line, fmt, ap);
+    len = vsnprintf(line, sizeof line, fmt, ap);   /* the length it wanted */
     va_end(ap);
 
     /* the '\n' takes the place of the '\0' */
     if (len < 0 || (size_t)len >= sizeof line)
-        return -1;
+        return -1;                        /* too long: it would be cut */
     if (memchr(line, '\n', (size_t)len) != NULL)
-        return -1;
+        return -1;                        /* it would become two messages */
     line[len] = '\n';
     return proto_write_all(fd, line, (size_t)len + 1);
 }
 
-/* ---- splitting a line into fields ---- */
+/* ------------------------------------------------------------------ */
+/* splitting a line into fields                                        */
+/* ------------------------------------------------------------------ */
 
 /* Cut the next field off *rest and return it, or NULL if none is left.
  * After the fixed fields, *rest is the command, spaces untouched. */
@@ -177,13 +189,13 @@ static inline char *proto_field(char **rest)
     char *sp;
 
     if (s == NULL || *s == '\0')
-        return NULL;
+        return NULL;                      /* nothing left */
     sp = strchr(s, ' ');
     if (sp != NULL) {
-        *sp = '\0';
+        *sp = '\0';                       /* end the field at the space */
         *rest = sp + 1;
     } else {
-        *rest = s + strlen(s);
+        *rest = s + strlen(s);            /* last field: rest is "" */
     }
     return s;
 }
@@ -197,7 +209,7 @@ static inline int proto_parse_int(const char *s, long min, long max, long *out)
         return -1;
     for (; *s != '\0'; s++) {
         if (*s < '0' || *s > '9')
-            return -1;
+            return -1;                    /* no signs, spaces or "1e3" */
         v = v * 10 + (*s - '0');
         if (v > max)
             return -1;                    /* also stops any overflow */
@@ -218,11 +230,13 @@ static inline int proto_id_ok(const char *id)
         return 0;
     for (; *id != '\0'; id++)
         if ((unsigned char)*id <= ' ' || *id == 0x7f)
-            return 0;
+            return 0;                     /* a space or control byte breaks the line */
     return 1;
 }
 
-/* ---- connections ---- */
+/* ------------------------------------------------------------------ */
+/* connections                                                         */
+/* ------------------------------------------------------------------ */
 
 /* Connect to host:port. Returns the socket, or -1; prints nothing. */
 static inline int proto_connect(const char *host, const char *port)
@@ -232,19 +246,19 @@ static inline int proto_connect(const char *host, const char *port)
 
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;          /* IPv4 or IPv6 */
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, port, &hints, &res) != 0)
+    hints.ai_socktype = SOCK_STREAM;      /* TCP */
+    if (getaddrinfo(host, port, &hints, &res) != 0)   /* name -> addresses */
         return -1;
-    for (ai = res; ai != NULL; ai = ai->ai_next) {
+    for (ai = res; ai != NULL; ai = ai->ai_next) {    /* try each address */
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd == -1)
             continue;
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0)
+        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0)   /* dial the server */
             break;                        /* connected */
         close(fd);
         fd = -1;
     }
-    freeaddrinfo(res);
+    freeaddrinfo(res);                    /* the list is not needed any more */
     return fd;
 }
 
@@ -256,7 +270,7 @@ static inline int proto_listen(int port)
     int yes = 1;
     int fd, saved;
 
-    fd = socket(AF_INET, SOCK_STREAM, 0);
+    fd = socket(AF_INET, SOCK_STREAM, 0);       /* IPv4, TCP */
     if (fd == -1)
         return -1;
     if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) == -1)
@@ -265,10 +279,10 @@ static inline int proto_listen(int port)
     memset(&addr, 0, sizeof addr);
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);   /* every address of this machine */
-    addr.sin_port = htons((unsigned short)port);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) == -1)
+    addr.sin_port = htons((unsigned short)port);    /* network byte order */
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) == -1)   /* take the port */
         goto fail;
-    if (listen(fd, 64) == -1)
+    if (listen(fd, 64) == -1)                   /* up to 64 may wait for accept() */
         goto fail;
     return fd;
 
@@ -287,13 +301,13 @@ static inline int proto_set_send_timeout(int fd, int seconds)
 
     tv.tv_sec = seconds;
     tv.tv_usec = 0;
-    return setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    return setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);   /* then EAGAIN */
 }
 
 /* Writing to a closed socket then returns -1 instead of killing us. */
 static inline void proto_ignore_sigpipe(void)
 {
-    signal(SIGPIPE, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);             /* write() gives EPIPE instead */
 }
 
 #endif
