@@ -15,3 +15,5 @@
 
 Build: `make` (produces `server`, `worker`, `client`).
 Task breakdown: see [team_work.md](team_work.md).
+Two machines (server on PC 1, worker on PC 2): see [docs/setup.md](docs/setup.md).
+Tests: `make test` (rows 1 to 13), `tests/load.sh`.
