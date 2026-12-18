@@ -22,9 +22,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-/* ------------------------------------------------------------------ */
-/* limits from protocol.md section 1                                   */
-/* ------------------------------------------------------------------ */
+/* limits from protocol.md section 1 */
 
 #define TEAM_NUMBER        5        /* job ids are T5-1, T5-2, ...           */
 #define PROTO_LINE_MAX     4096     /* longest line, with its '\n'           */
@@ -41,9 +39,7 @@
 #define PROTO_ERROR   (-1)   /* closed in the middle of a line, or a read error */
 #define PROTO_TOOLONG (-2)   /* PROTO_LINE_MAX bytes and still no '\n'          */
 
-/* ------------------------------------------------------------------ */
-/* reading                                                             */
-/* ------------------------------------------------------------------ */
+/* reading */
 
 /* One per connection. buf[start .. end) is read but not handed out yet. */
 typedef struct {
@@ -131,9 +127,7 @@ static inline int proto_read_n(proto_reader_t *r, char *dst, size_t n)
     return 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* writing                                                             */
-/* ------------------------------------------------------------------ */
+/* writing */
 
 /* Write all n bytes: one write() may send only a part.
  * Returns 0, or -1 if the connection is broken or the send timed out. */
@@ -177,9 +171,7 @@ static inline int proto_send(int fd, const char *fmt, ...)
     return proto_write_all(fd, line, (size_t)len + 1);
 }
 
-/* ------------------------------------------------------------------ */
-/* splitting a line into fields                                        */
-/* ------------------------------------------------------------------ */
+/* splitting a line into fields */
 
 /* Cut the next field off *rest and return it, or NULL if none is left.
  * After the fixed fields, *rest is the command, spaces untouched. */
@@ -234,9 +226,7 @@ static inline int proto_id_ok(const char *id)
     return 1;
 }
 
-/* ------------------------------------------------------------------ */
-/* connections                                                         */
-/* ------------------------------------------------------------------ */
+/* connections */
 
 /* Connect to host:port. Returns the socket, or -1; prints nothing. */
 static inline int proto_connect(const char *host, const char *port)
