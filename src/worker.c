@@ -442,20 +442,20 @@ static int read_server(void)
     char *nl;
 
     if (n == 0)
-        return -1;                          /* the server closed */
+        return -1;   /* the server closed */
     if (n == -1)
         return (errno == EINTR || errno == EAGAIN) ? 0 : -1;
-    inlen += (int)n;
-    while ((nl = memchr(inbuf, '\n', inlen)) != NULL) {
-        int used = (int)(nl - inbuf) + 1;
+    inlen += (int)n; /* buffer + n more bytes */
+    while ((nl = memchr(inbuf, '\n', inlen)) != NULL) { /* find \n */
+        int used = (int)(nl - inbuf) + 1; /* length of first message + \n */
 
-        *nl = '\0';
+        *nl = '\0'; /*  replace with string terminator */
         if (on_line(inbuf) == -1)
             return -1;
-        memmove(inbuf, inbuf + used, inlen - used);
-        inlen -= used;
+        memmove(inbuf, inbuf + used, inlen - used); /* move everything after this line to the front of the buffer */
+        inlen -= used; /* update buffer size */
     }
-    if (inlen == (int)sizeof inbuf) {
+    if (inlen == (int)sizeof inbuf) { /* buffer is full */
         printf("worker: line from server over %d bytes\n", WORKER_LINE);
         return -1;
     }
@@ -464,6 +464,7 @@ static int read_server(void)
 
 /* the two endings */
 
+/* Close all descriptors, pipes etc. (the very end of shutdown)*/
 static void close_all(void)
 {
     for (int i = 0; i < WORKER_MAX_K; i++) {
@@ -488,8 +489,7 @@ static int server_gone(void)
     return 1;
 }
 
-/* SIGTERM: kill, reap, report each job as SIGNAL 9 (best effort), BYE,
- * exit, all within 2 s even if the server is unreachable. */
+/* SIGTERM: kill, reap, report each job as SIGNAL 9 (best effort), BYE, exit. (2s at most) */
 static int shutdown_on_term(void)
 {
     long long start = now_ms();
@@ -499,18 +499,18 @@ static int shutdown_on_term(void)
     printf("worker: SIGTERM, killing %d job(s)\n", jobs_running());
     kill_and_reap_all(WHY_SHUTDOWN);
 
-    /* Collect what the jobs printed before they died (up to 0.5 s). */
+    /* Collect what the jobs printed before they died. */
     for (;;) {
         struct pollfd pfd[WORKER_MAX_K];
         job_t *who[WORKER_MAX_K];
         int n = 0;
-        long long left = start + 500 - now_ms();
+        long long left = start + 500 - now_ms(); /* remaining time of 0.5s window */
 
         for (int i = 0; i < WORKER_MAX_K; i++)
             if (slots[i].used && slots[i].out >= 0) {
                 who[n] = &slots[i];
                 pfd[n].fd = slots[i].out;
-                pfd[n].events = POLLIN;
+                pfd[n].events = POLLIN; /* pipe has data or reaches EOF */
                 n++;
             }
         if (n == 0 || left <= 0 || poll(pfd, n, (int)left) <= 0)
@@ -519,14 +519,14 @@ static int shutdown_on_term(void)
             if (pfd[i].revents)
                 read_output(who[i]);
     }
-
+    /* report jobs to the server */
     setsockopt(sock_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     for (int i = 0; i < WORKER_MAX_K; i++) {
         job_t *j = &slots[i];
 
         if (!j->used)
             continue;
-        if (j->out >= 0) {
+        if (j->out >= 0) { /* close remaining pipes (if any left after preveous 0.5s loop )*/
             close(j->out);
             j->out = -1;
         }
@@ -545,7 +545,7 @@ static int shutdown_on_term(void)
 
 int worker_loop(int sock, int k)
 {
-    struct pollfd pfd[2 + WORKER_MAX_K];
+    struct pollfd pfd[2 + WORKER_MAX_K]; /* self-pipe, server socket + 64 jobs */
     job_t *who[2 + WORKER_MAX_K];
     char hello[32];
 
@@ -562,21 +562,27 @@ int worker_loop(int sock, int k)
         return 1;
     }
     set_nonblock(self_pipe[0]);
-    set_nonblock(self_pipe[1]);     /* the handler must never block */
+    set_nonblock(self_pipe[1]);     /* even if the pipe is full, don't freeze */
     install_signals();
 
     snprintf(hello, sizeof hello, "HELLO %d\n", k);
     if (write_all(sock_fd, hello, strlen(hello)) == -1)
         return server_gone();
 
-    for (;;) {
-        int n = 0;
+    for (;;) { /* start infinite loop, which ends only through return */
+        int n = 0; /* counts entries of pfds */
 
         if (got_term)
             return shutdown_on_term();
 
-        pfd[n].fd = self_pipe[0];  pfd[n].events = POLLIN; n++;
-        pfd[n].fd = sock_fd;       pfd[n].events = POLLIN; n++;
+        pfd[n].fd = self_pipe[0];  
+        pfd[n].events = POLLIN; 
+        n++;
+
+        pfd[n].fd = sock_fd;       
+        pfd[n].events = POLLIN; 
+        n++;
+        
         for (int i = 0; i < WORKER_MAX_K; i++)
             if (slots[i].used && slots[i].out >= 0) {
                 who[n] = &slots[i];
@@ -585,26 +591,25 @@ int worker_loop(int sock, int k)
                 n++;
             }
 
-        if (poll(pfd, n, next_wakeup()) == -1) {
+        if (poll(pfd, n, next_wakeup()) == -1) { /* sleep until something happens */
             if (errno == EINTR)
                 continue;
             perror("worker: poll");
             return server_gone();
         }
 
-        if (pfd[0].revents) {               /* a signal arrived: empty the pipe */
+        if (pfd[0].revents) {               /* a signal arrived: empty the self_pipe */
             char tmp[64];
-            while (read(self_pipe[0], tmp, sizeof tmp) > 0)
-                ;
+            while (read(self_pipe[0], tmp, sizeof tmp) > 0)    ;
         }
         if (pfd[1].revents && read_server() == -1)
             return server_gone();
-        for (int i = 2; i < n; i++)
+        for (int i = 2; i < n; i++) /* read the output into that job's buffer*/
             if (pfd[i].revents && who[i]->out >= 0)
                 read_output(who[i]);
 
         reap_children();
-        check_timeouts();
+        check_timeouts();           /* tidiness */
         if (finish_jobs() == -1)
             return server_gone();
     }
