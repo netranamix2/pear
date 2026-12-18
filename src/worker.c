@@ -12,6 +12,18 @@
 #include <sys/wait.h>
 #include <time.h>
 
+/* After a job's shell is reaped, wait at most this long for its pipe to
+ * reach EOF. A process that left the job's group (setsid) can hold the
+ * pipe open forever; after the grace period we stop waiting for it. */
+#define WORKER_GRACE_MS 1000
+
+/* The longest one write() to the server may block. The socket is blocking:
+ * if the server stops reading, its buffer fills and write() would wait
+ * forever, freezing the whole loop (no timeouts, no CANCEL, no reaping).
+ * With SO_SNDTIMEO the write fails instead and the server counts as gone.
+ * 1 s keeps a stuck SIGTERM well inside the 2 s limit. */
+#define WORKER_SEND_TIMEOUT_MS 1000
+
 /* One running job. A slot is in use from RUN until its REPORT is sent. */
 typedef struct {
     int       used;
@@ -26,6 +38,7 @@ typedef struct {
     why_t     why;          /* why WE killed it, WHY_NONE if we did not */
     int       reaped;       /* waitpid has returned this pid */
     int       status;       /* status */
+    long long grace;        /* monotonic ms: give up on the pipe's EOF */
 } job_t;
 
 static job_t slots[WORKER_MAX_K];
@@ -36,6 +49,7 @@ static char  inbuf[WORKER_LINE];      /* bytes from the server, one line */
 static int   inlen;                   /* at most, being assembled */
 
 static volatile sig_atomic_t got_term;   /* SIGTERM or SIGINT arrived */
+static int   sock_broken;             /* a write to the server failed */
 
 /* Helper functions */  
 static long long now_ms(void)
@@ -59,8 +73,12 @@ static int write_all(int fd, const char *p, size_t n)
     while (n > 0) {
         ssize_t w = write(fd, p, n);
         if (w == -1) {
-            if (errno == EINTR)
+            /* A signal interrupted a blocked write. With SO_SNDTIMEO set,
+             * the kernel does not restart it even with SA_RESTART. Retry,
+             * unless it was SIGTERM: then stop and go shut down. */
+            if (errno == EINTR && !got_term)
                 continue;
+            sock_broken = 1;    /* EPIPE, or EAGAIN after the send timeout */
             return -1;
         }
         p += w;
@@ -246,7 +264,7 @@ static int send_report(job_t *j)
 
 /* Read what the job printed. Keeps the first 64 KiB and throws the rest
  * away, but keeps reading, so the job never blocks on a full pipe. */
-static void read_output(job_t *j)
+static int read_output(job_t *j)    /* 1 if it read some bytes */
 {
     char tmp[4096];
     ssize_t n = read(j->out, tmp, sizeof tmp);
@@ -258,12 +276,13 @@ static void read_output(job_t *j)
         memcpy(j->buf + j->len, tmp, take);
         j->len += take;
         j->dropped += (size_t)n - take;
-        return;
+        return 1;
     }
     if (n == -1 && (errno == EINTR || errno == EAGAIN))
-        return;
+        return 0;
     close(j->out);      /* EOF: every process holding the write end is gone */
     j->out = -1;
+    return 0;
 }
 
 /* The reaper. Called by the loop after every wake-up (a SIGCHLD byte, or
@@ -286,6 +305,9 @@ static void reap_children(void)
          * (sh -c "sleep 100 & echo hi") is still in its group and still
          * holds the pipe: kill it too, or this slot would never free. */
         kill(-pid, SIGKILL);
+        /* That kill cannot reach a process that left the group with
+         * setsid. Start the grace timer: see check_timeouts(). */
+        j->grace = now_ms() + WORKER_GRACE_MS;
     }
 }
 
@@ -300,6 +322,21 @@ static void check_timeouts(void)
             printf("worker: %s timeout after %d s, killing group %d\n",
                    j->id, j->timeout, (int)j->pid);
             kill_job(j, WHY_TIMEOUT);
+        }
+        /* The shell is reaped, but the pipe is still open one second
+         * later: something outside the job's group (setsid sleep 30 &)
+         * still holds the write end, and EOF may never come. Take what is
+         * already in the pipe, close our end and let finish_jobs() report.
+         * The escaped process gets SIGPIPE if it writes again. */
+        if (j->used && j->reaped && j->out >= 0 && now >= j->grace) {
+            while (j->out >= 0 && read_output(j))   ;
+            
+            if (j->out >= 0) {
+                printf("worker: %s pipe still open %d ms after the shell ended, "
+                       "closing it\n", j->id, WORKER_GRACE_MS);
+                close(j->out);
+                j->out = -1;
+            }
         }
     }
 }
@@ -316,6 +353,13 @@ static int next_wakeup(void)
 
         if (j->used && !j->reaped && j->why == WHY_NONE) {
             long long left = j->deadline - now;
+            if (left < 0)
+                left = 0;
+            if (best < 0 || left < best)
+                best = left;
+        }
+        if (j->used && j->reaped && j->out >= 0) {     /* grace timer */
+            long long left = j->grace - now;
             if (left < 0)
                 left = 0;
             if (best < 0 || left < best)
@@ -407,6 +451,7 @@ static int on_run(char *line)
     j->timeout = (int)timeout; /* seconds, for log messages convenience*/
     j->deadline = now_ms() + timeout * 1000LL;   /* the job's timer */
     j->why = WHY_NONE;
+    j->grace = 0;                               /* set when it is reaped */
     printf("worker: run %s pid %d, timeout %ld s: %s\n", id, (int)pid, timeout, end + 1);
     return 0;
 }
@@ -489,12 +534,21 @@ static int server_gone(void)
     return 1;
 }
 
+/* A read or write on the server connection failed. If SIGTERM is what
+ * interrupted it, finish as a SIGTERM (exit 0), otherwise as a lost server. */
+static int shutdown_on_term(void);
+
+static int connection_lost(void)
+{
+    return got_term ? shutdown_on_term() : server_gone();
+}
+
 /* SIGTERM: kill, reap, report each job as SIGNAL 9 (best effort), BYE, exit. (2s at most) */
 static int shutdown_on_term(void)
 {
     long long start = now_ms();
     struct timeval tv = {0, 300000};    /* a send may block 0.3 s at most */
-    int ok = 1;
+    int ok = !sock_broken;              /* don't send after a failed write */
 
     printf("worker: SIGTERM, killing %d job(s)\n", jobs_running());
     kill_and_reap_all(WHY_SHUTDOWN);
@@ -550,6 +604,12 @@ int worker_loop(int sock, int k)
     char hello[32];
 
     sock_fd = sock;
+    sock_broken = 0;
+    { /* closing the socket if the server does not respond */
+        struct timeval tv = { WORKER_SEND_TIMEOUT_MS / 1000,
+                              (WORKER_SEND_TIMEOUT_MS % 1000) * 1000 };
+        setsockopt(sock_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    }
     k_slots = k;
     inlen = 0;
     got_term = 0;
@@ -603,7 +663,7 @@ int worker_loop(int sock, int k)
             while (read(self_pipe[0], tmp, sizeof tmp) > 0)    ;
         }
         if (pfd[1].revents && read_server() == -1)
-            return server_gone();
+            return connection_lost();
         for (int i = 2; i < n; i++) /* read the output into that job's buffer*/
             if (pfd[i].revents && who[i]->out >= 0)
                 read_output(who[i]);
@@ -611,7 +671,7 @@ int worker_loop(int sock, int k)
         reap_children();
         check_timeouts();           /* tidiness */
         if (finish_jobs() == -1)
-            return server_gone();
+            return connection_lost();
     }
 }
 
