@@ -7,3 +7,6 @@ out/
 tests/test_sched
 tests/test_dispatch
 tests/test_worker
+tests/test_jobs
+tests/*.out
+tests/*.err
