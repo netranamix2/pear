@@ -32,9 +32,7 @@ typedef struct {
 static volatile sig_atomic_t stop;      /* SIGTERM or SIGINT arrived */
 static int next_wid = 1;                /* changed only under the table mutex */
 
-/* ------------------------------------------------------------------ */
-/* what dispatch() calls (dispatch.h); the table mutex is held          */
-/* ------------------------------------------------------------------ */
+/* what dispatch() calls (dispatch.h); the table mutex is held */
 
 /* send RUN and print the "job sent" event */
 static int send_run(void *worker, void *job)
@@ -69,9 +67,7 @@ static const dispatch_ops_t ops = {
     .worker_lost  = worker_lost,
 };
 
-/* ------------------------------------------------------------------ */
-/* clients: one request, one answer                                    */
-/* ------------------------------------------------------------------ */
+/* clients: one request, one answer */
 
 /* SUBMIT <timeout> <priority> <cmd> */
 static void on_submit(conn_t *c, char *rest)
@@ -203,9 +199,7 @@ static void serve_client(conn_t *c, char *line)
         proto_send(c->fd, "ERR bad request");
 }
 
-/* ------------------------------------------------------------------ */
-/* workers: HELLO, then REPORTs until it leaves                        */
-/* ------------------------------------------------------------------ */
+/* workers: HELLO, then REPORTs until it leaves */
 
 /* answer a broken message; the caller then drops the worker */
 static int bad(conn_t *w, const char *reason)
@@ -322,9 +316,7 @@ static void serve_worker(conn_t *w, proto_reader_t *r, char *rest)
     jobs_unlock();
 }
 
-/* ------------------------------------------------------------------ */
-/* one thread per connection                                           */
-/* ------------------------------------------------------------------ */
+/* one thread per connection */
 
 static void *serve(void *arg)
 {

@@ -36,9 +36,7 @@ static int lost(void)
     return EXIT_ERROR;
 }
 
-/* ------------------------------------------------------------------ */
-/* building the request                                                */
-/* ------------------------------------------------------------------ */
+/* building the request */
 
 /* Build the SUBMIT line. Returns 0, or -1 if an argument is wrong. */
 static int build_submit(int argc, char *argv[], char *req, size_t size)
@@ -59,9 +57,7 @@ static int build_submit(int argc, char *argv[], char *req, size_t size)
     return 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* printing the answer                                                 */
-/* ------------------------------------------------------------------ */
+/* printing the answer */
 
 /* The bytes after "OUTPUT <len>". Nothing is printed until all of them have
  * arrived, so a lost connection never looks like a short output. */
@@ -119,9 +115,7 @@ static int print_answer(proto_reader_t *r, char *line)
     return EXIT_ERROR;
 }
 
-/* ------------------------------------------------------------------ */
-/* main                                                                */
-/* ------------------------------------------------------------------ */
+/* main */
 
 int main(int argc, char *argv[])
 {
