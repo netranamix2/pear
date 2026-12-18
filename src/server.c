@@ -29,7 +29,7 @@ typedef struct {
     pthread_mutex_t wlock;      /* one writer at a time on a worker socket */
 } conn_t;
 
-static volatile sig_atomic_t stop;      /* SIGTERM or SIGINT arrived */
+static volatile sig_atomic_t stop;      /* SIGTERM or SIGINT, once it arrives */
 static int next_wid = 1;                /* changed only under the table mutex */
 
 /* what dispatch() calls (dispatch.h); the table mutex is held */
@@ -345,11 +345,10 @@ static void *serve(void *arg)
     return NULL;
 }
 
-/* only sets the flag: printf and close are not safe in a handler */
+/* only keeps the signal number: printf and close are not safe in a handler */
 static void on_signal(int sig)
 {
-    (void)sig;
-    stop = 1;
+    stop = sig;
 }
 
 int main(int argc, char *argv[])
@@ -433,7 +432,8 @@ int main(int argc, char *argv[])
 
     /* Every change is in jobs.log before it happens, so stopping here is
      * as safe as kill -9: RUNNING jobs become QUEUED at the next start. */
-    printf("server: SIGTERM, closing port %ld and exiting\n", port);
+    printf("server: %s, closing port %ld and exiting\n",
+           stop == SIGINT ? "SIGINT" : "SIGTERM", port);
     close(lfd);                         /* a new server can take the port at once */
     _exit(0);                           /* the other threads stop with us */
 }
