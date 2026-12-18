@@ -338,9 +338,12 @@ static void *serve(void *arg)
     if (rc == PROTO_TOOLONG)
         proto_send(c->fd, "ERR line too long");
     else if (rc == PROTO_LINE && strncmp(line, "HELLO ", 6) == 0)
-        serve_worker(c, &r, line + 6);
-    else if (rc == PROTO_LINE)
+        serve_worker(c, &r, line + 6);  /* prints "worker N connected" */
+    else if (rc == PROTO_LINE) {
+        /* only now do we know it is a client, not a worker */
+        printf("server: client connected from %s\n", c->from);
         serve_client(c, line);
+    }
     /* PROTO_EOF or PROTO_ERROR: the caller left before a whole line, so a
      * half SUBMIT never becomes a job. Nothing to answer. */
 
@@ -425,7 +428,8 @@ int main(int argc, char *argv[])
         c->fd = fd;
         inet_ntop(AF_INET, &addr.sin_addr, c->from, sizeof c->from);
         pthread_mutex_init(&c->wlock, NULL);
-        printf("server: client connected from %s\n", c->from);
+        /* no event line yet: serve() prints it once the first line says
+         * whether this is a client or a worker */
         if (pthread_create(&t, NULL, serve, c) != 0) {
             close(fd);
             pthread_mutex_destroy(&c->wlock);
