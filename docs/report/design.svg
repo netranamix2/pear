@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 330" width="740" height="330" font-family="DejaVu Sans, sans-serif" font-size="11">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#222"/>
+    </marker>
+  </defs>
+
+  <!-- PC 1 -->
+  <rect x="5" y="5" width="300" height="250" rx="6" fill="#eef3fb" stroke="#35598f" stroke-width="1.5"/>
+  <text x="15" y="24" font-weight="bold" font-size="13" fill="#35598f">PC 1: server machine</text>
+  <rect x="20" y="35" width="270" height="140" rx="4" fill="#fff" stroke="#555"/>
+  <text x="30" y="53" font-weight="bold" font-family="DejaVu Sans Mono, monospace">./server 5000</text>
+  <text x="30" y="71">main thread: pselect() + accept()</text>
+  <text x="30" y="86">one thread per connection (client or worker)</text>
+  <rect x="30" y="96" width="250" height="70" rx="3" fill="#fdf6e3" stroke="#b58900"/>
+  <text x="40" y="113" font-weight="bold">behind ONE mutex:</text>
+  <text x="40" y="129">job table, job_set_state() (jobs.c)</text>
+  <text x="40" y="144">queue, policy, worker slots (sched.c)</text>
+  <text x="40" y="159">dispatch(): queued job → free slot</text>
+  <!-- files -->
+  <rect x="20" y="195" width="125" height="48" rx="3" fill="#fff" stroke="#555"/>
+  <text x="30" y="214" font-weight="bold" font-family="DejaVu Sans Mono, monospace">jobs.log</text>
+  <text x="30" y="231" font-size="10">journal, append + fsync</text>
+  <rect x="160" y="195" width="130" height="48" rx="3" fill="#fff" stroke="#555"/>
+  <text x="170" y="214" font-weight="bold" font-family="DejaVu Sans Mono, monospace">out/&lt;id&gt;</text>
+  <text x="170" y="231" font-size="10">output of each finished job</text>
+  <line x1="82" y1="175" x2="82" y2="193" stroke="#222" marker-end="url(#a)"/>
+  <line x1="225" y1="175" x2="225" y2="193" stroke="#222" marker-end="url(#a)"/>
+
+  <!-- PC 2 -->
+  <rect x="465" y="5" width="270" height="250" rx="6" fill="#eef8ee" stroke="#3a7d3a" stroke-width="1.5"/>
+  <text x="475" y="24" font-weight="bold" font-size="13" fill="#3a7d3a">PC 2: worker machine</text>
+  <rect x="480" y="35" width="240" height="85" rx="4" fill="#fff" stroke="#555"/>
+  <text x="490" y="53" font-weight="bold" font-family="DejaVu Sans Mono, monospace">./worker &lt;PC 1&gt; 5000 K</text>
+  <text x="490" y="71">one thread, one poll() loop:</text>
+  <text x="490" y="86">server socket, one pipe per job,</text>
+  <text x="490" y="101">self-pipe for SIGCHLD / SIGTERM</text>
+  <text x="490" y="114" font-size="10">timer: nearest job timeout</text>
+  <!-- children -->
+  <rect x="480" y="150" width="110" height="40" rx="3" fill="#fff" stroke="#555" stroke-dasharray="4 2"/>
+  <text x="490" y="167" font-family="DejaVu Sans Mono, monospace" font-size="10">sh -c "cmd"</text>
+  <text x="490" y="181" font-size="10">own process group</text>
+  <rect x="610" y="150" width="110" height="40" rx="3" fill="#fff" stroke="#555" stroke-dasharray="4 2"/>
+  <text x="620" y="167" font-family="DejaVu Sans Mono, monospace" font-size="10">sh -c "cmd"</text>
+  <text x="620" y="181" font-size="10">... up to K jobs</text>
+  <line x1="535" y1="120" x2="535" y2="148" stroke="#222" marker-end="url(#a)"/>
+  <text x="541" y="140" font-size="9">fork, exec</text>
+  <line x1="665" y1="148" x2="665" y2="122" stroke="#222" marker-end="url(#a)"/>
+  <text x="660" y="140" font-size="9" text-anchor="end">output pipe</text>
+  <text x="480" y="215" font-size="10">timeout / cancel: kill(-pgid, SIGKILL)</text>
+  <text x="480" y="230" font-size="10">reaper: waitpid(-1, ..., WNOHANG)</text>
+  <text x="480" y="245" font-size="10">keeps nothing after its REPORT</text>
+
+  <!-- server <-> worker -->
+  <line x1="463" y1="70" x2="292" y2="70" stroke="#222" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="305" y="62" font-size="10">HELLO K, REPORT, BYE</text>
+  <line x1="292" y1="105" x2="463" y2="105" stroke="#222" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="305" y="97" font-size="10">RUN id t cmd, CANCEL id</text>
+  <text x="305" y="125" font-size="10" font-style="italic">TCP, kept open;</text>
+  <text x="305" y="138" font-size="10" font-style="italic">the worker connects</text>
+
+  <!-- client -->
+  <rect x="20" y="280" width="270" height="40" rx="4" fill="#fff" stroke="#555"/>
+  <text x="30" y="297" font-weight="bold" font-family="DejaVu Sans Mono, monospace">./client &lt;host&gt; 5000 &lt;verb&gt;</text>
+  <text x="30" y="312" font-size="10">on PC 1 (127.0.0.1) or on any machine</text>
+  <line x1="155" y1="278" x2="155" y2="246" stroke="#222" stroke-width="1.5" marker-end="url(#a)" opacity="0"/>
+  <path d="M300,300 C 360,300 360,175 292,160" fill="none" stroke="#222" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="345" y="268" font-size="10">SUBMIT / STATUS / CANCEL / FETCH</text>
+  <text x="345" y="281" font-size="10" font-style="italic">TCP, one request, one answer</text>
+</svg>
