@@ -18,6 +18,8 @@ We use one of two options:
 - **Option 1:** two laptops on the same Wi-Fi. Laptop A is PC 1, laptop B is PC 2.
 - **Option 2:** one laptop with two Ubuntu virtual machines. VM 1 is PC 1, VM 2 is PC 2. Both VMs need **bridged** networking, so that each one gets its own address on the network.
 
+**What we actually use (18 Dec test run):** option 1 with a VM. PC 1 is a laptop at `10.32.74.75` (`wlp4s0`). PC 2 is the VM `u2410077-VirtualBox` on a second laptop, with the default **NAT** networking. NAT is fine here, because PC 2 only connects out and PC 1 is a different laptop. The VM shows `10.0.2.15`, and PC 1's `worker 1 connected from ...` line shows the second laptop's address. Bridged networking is only needed when both PCs are VMs on the same laptop (option 2).
+
 ## 1. Both machines: get the code and build it
 
 ```
@@ -29,6 +31,14 @@ ls server worker client
 ```
 
 Check out and build the same commit on both machines (`git log -1` must show the same commit).
+
+If `make` is missing (`make: command not found`), install `build-essential`. If you can't do that, build with gcc and the Makefile's flags:
+
+```
+gcc -Wall -pthread -o worker src/worker.c
+gcc -Wall -pthread -o client src/client.c
+gcc -Wall -pthread -o server src/server.c src/jobs.c src/sched.c src/dispatch.c
+```
 
 ## 2. Option 2 only: bridged networking (VirtualBox)
 
@@ -97,7 +107,7 @@ $C submit "sleep 10; echo survived" 30     # -> T5-2
 kill -9 <server pid>                       # on PC 1, while T5-2 is RUNNING
 ```
 
-PC 2's worker sees the server go away, kills its job and exits (Details 2 section 2: the worker does not have to reconnect). Start both again, **PC 1 first**:
+PC 2's worker sees the server go away, kills its job and exits (Details 2 section 2: the worker does not have to reconnect). If PC 2 runs the worker in a shell loop (`while true; do ./worker ...; sleep 2; done`), it prints `Connection refused` until the server is back, then connects again by itself. Without a loop, start both again, **PC 1 first**:
 
 ```
 ./server 5000                              # PC 1: "recovered ... 1 were RUNNING"
